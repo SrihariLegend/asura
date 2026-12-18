@@ -2189,6 +2189,11 @@ fn quiescence<const CFG: u32, const PV: bool>(
 
 #[inline]
 fn correct_eval(td: &ThreadData<'_>, use_corrhist: bool, raw_eval: i32, ply: usize) -> i32 {
+    // Keep this endgame neutral even on a TT hit or with nonzero correction history.
+    // Only the static estimate is overridden; a searched mate score is not.
+    if td.board.is_two_knights_vs_king() {
+        return 0;
+    }
     let mut eval = if td.nnue.is_some() {
         raw_eval * (200 - td.board.fiftymove_clock().min(100) as i32) / 200
     } else {

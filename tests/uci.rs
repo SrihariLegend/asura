@@ -304,11 +304,26 @@ fn lazy_smp_multipv_and_async_infinite_stop_work() {
 }
 
 #[test]
+fn bundled_net_values_underpromotion_to_two_knights_as_a_draw_not_a_material_win() {
+    let position = "position fen 7k/P7/8/8/8/2N5/8/K7 w - - 0 1";
+    let output = Command::new(env!("CARGO_BIN_EXE_asura"))
+        .env("ASURA_NNUE_PATH", concat!(env!("CARGO_MANIFEST_DIR"), "/asura_atn1.nnue"))
+        .args([position, "go depth 6 searchmoves a7a8n", "ucinewgame", position, "go depth 6 searchmoves a7a8n a7a8q"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.starts_with("info depth 6 score cp 0 nodes "), "{text}");
+    let moves: Vec<_> = text.lines().filter_map(|l| l.strip_prefix("bestmove ")).collect();
+    assert_eq!(moves, ["a7a8n", "a7a8q"]);
+}
+
+#[test]
 fn go_depth_returns_a_legal_move_for_a_material_draw() {
     for fen in [
         "7k/8/8/8/8/8/8/7K w - - 0 1",
-        "7k/8/8/8/8/8/NN6/7K w - - 0 1",
-        "7k/8/nn6/8/8/8/8/7K b - - 0 1",
+        "7k/8/8/8/8/8/N7/7K w - - 0 1",
+        "7k/8/b7/8/8/8/8/7K b - - 0 1",
         "7k/8/1b6/8/8/8/N7/7K w - - 0 1",
     ] {
         let board = Board::from_fen(fen).unwrap();

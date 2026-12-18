@@ -290,10 +290,17 @@ impl Board {
         self.state.keys.toggle(piece, square);
     }
 
+    /// Both knights belong to one side, and the only other pieces are the kings.
+    #[inline]
+    pub fn is_two_knights_vs_king(&self) -> bool {
+        self.occupancies().popcount() == 4
+            && (self.colored_pieces(Color::White, PieceType::Knight).is_multiple()
+                || self.colored_pieces(Color::Black, PieceType::Knight).is_multiple())
+    }
+
     /// Apply the engine's material-draw policy. The caller must check for
     /// checkmate first; this is a material classification, not a game result.
-    /// With four pieces, one minor per side and two knights versus a bare king
-    /// are draws. Two bishops on one side draw only on the same colour complex.
+    /// Two knights vs a bare king get a draw *evaluation*, not a search cutoff.
     pub fn draw_by_material(&self) -> bool {
         if !(self.pieces2(PieceType::Queen, PieceType::Rook) | self.pieces(PieceType::Pawn)).is_empty() {
             return false;
@@ -307,9 +314,6 @@ impl Board {
         let knights = self.pieces(PieceType::Knight);
         let bishops = self.pieces(PieceType::Bishop);
         if ((knights | bishops) & self.colors(Color::White)).popcount() == 1 {
-            return true;
-        }
-        if bishops.is_empty() {
             return true;
         }
         if !knights.is_empty() {

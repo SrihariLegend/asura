@@ -12,8 +12,8 @@ fn material_draw_policy_matches_piece_counts_and_minor_combinations() {
         ("white bishop", "7k/8/8/8/8/8/B7/7K", true),
         ("black knight", "7k/8/n7/8/8/8/8/7K", true),
         ("black bishop", "7k/8/b7/8/8/8/8/7K", true),
-        ("white two knights", "7k/8/8/8/8/8/NN6/7K", true),
-        ("black two knights", "7k/8/nn6/8/8/8/8/7K", true),
+        ("white two knights", "7k/8/8/8/8/8/NN6/7K", false),
+        ("black two knights", "7k/8/nn6/8/8/8/8/7K", false),
         ("white bishop and knight", "7k/8/8/8/8/8/BN6/7K", false),
         ("black bishop and knight", "7k/8/bn6/8/8/8/8/7K", false),
         ("white light-squared bishops", "7k/8/8/8/8/8/B1B5/7K", true),
@@ -52,11 +52,8 @@ fn material_draws_use_the_configured_score_and_keep_a_legal_root_move() {
     for fen in [
         "7k/8/8/8/8/8/8/7K w - - 0 1",
         "7k/8/8/8/8/8/N7/7K w - - 0 1",
-        "7k/8/8/8/8/8/NN6/7K w - - 0 1",
-        "7k/8/nn6/8/8/8/8/7K b - - 0 1",
         "7k/8/8/8/8/B7/8/2B4K w - - 0 1",
         "7k/8/1b6/8/8/8/N7/7K b - - 0 1",
-        "7k/5K2/6N1/8/8/8/N7/8 b - - 0 1",
     ] {
         let board = Board::from_fen(fen).unwrap();
         let original = board.clone();
@@ -90,7 +87,7 @@ fn checkmate_takes_precedence_over_the_material_policy() {
     ] {
         let board = Board::from_fen(fen).unwrap();
         let original = board.clone();
-        assert!(board.draw_by_material());
+        assert_eq!(board.draw_by_material(), !board.is_two_knights_vs_king());
         assert!(board.in_check() && !board.has_legal_moves());
         for run in [search, search_with_zero_draws] {
             for depth in [0, 1, 3] {
@@ -105,7 +102,7 @@ fn checkmate_takes_precedence_over_the_material_policy() {
 }
 
 #[test]
-fn a_capture_delivering_mate_overrides_the_new_material_draw() {
+fn a_capture_delivering_two_knight_mate_overrides_the_static_draw_score() {
     for (fen, best_move) in
         [("7k/5K2/5Nr1/4N3/8/8/8/8 w - - 0 1", "e5g6"), ("8/8/8/8/4n3/5nR1/5k2/7K b - - 0 1", "e4g3")]
     {
@@ -122,7 +119,8 @@ fn a_capture_delivering_mate_overrides_the_new_material_draw() {
 
                 let mut child = board.clone();
                 child.make_move(mv);
-                assert!(child.draw_by_material());
+                assert!(child.is_two_knights_vs_king());
+                assert!(!child.draw_by_material());
                 assert!(child.in_check() && !child.has_legal_moves());
             }
         }
@@ -136,15 +134,29 @@ fn search_does_not_value_a_capture_into_two_knights_as_a_material_win() {
     let capture = board.generate_all_moves().iter().copied().find(|mv| mv.to_uci(&board) == "a2c3").unwrap();
     let mut child = board.clone();
     child.make_move(capture);
-    assert!(child.draw_by_material());
+    assert!(child.is_two_knights_vs_king());
+    assert!(!child.draw_by_material());
+    assert_eq!(asura::evaluation::evaluate(&child), 0);
 
     for run in [search, search_with_zero_draws] {
         let result = run(&board, 1);
         assert_eq!(result.score, 140);
         let mv = result.best_move.unwrap();
         assert!(board.is_legal(mv));
-        assert_ne!(mv, capture, "capturing the rook would enter an immediate material draw");
+        assert_ne!(mv, capture, "capturing the rook would trade into an ordinary two-knight draw");
         assert!(board == original);
+    }
+}
+
+#[test]
+fn two_knights_search_for_real_mate_without_a_static_winning_bonus() {
+    for (fen, mate) in [("7k/5K2/5N2/4N3/8/8/8/8 w - - 0 1", "e5g6"), ("8/8/8/8/4n3/5n2/5k2/7K b - - 0 1", "e4g3")] {
+        let board = Board::from_fen(fen).unwrap();
+        assert_eq!(asura::evaluation::evaluate(&board), 0);
+        let result = search(&board, 1);
+        assert!(result.nodes > 0);
+        assert_eq!(result.score, 31_999);
+        assert_eq!(result.best_move.unwrap().to_uci(&board), mate);
     }
 }
 

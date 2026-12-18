@@ -27,17 +27,22 @@ fn material_draw(board: &Board) -> bool {
         [] | [_] => true,
         [(a, a_colour), (b, b_colour)] => {
             a.color() != b.color()
-                || match (a.piece_type(), b.piece_type()) {
-                    (PieceType::Knight, PieceType::Knight) => true,
-                    (PieceType::Bishop, PieceType::Bishop) => a_colour == b_colour,
-                    _ => false,
-                }
+                || (a.piece_type() == PieceType::Bishop && b.piece_type() == PieceType::Bishop && a_colour == b_colour)
         }
         _ => false,
     }
 }
 
 fn material(board: &Board) -> i32 {
+    let mut non_kings = (0..64)
+        .map(|i| board.piece_on(Square::new(i)))
+        .filter(|p| !matches!(p, Piece::None | Piece::WhiteKing | Piece::BlackKing));
+    if let (Some(a), Some(b), None) = (non_kings.next(), non_kings.next(), non_kings.next())
+        && a == b
+        && a.piece_type() == PieceType::Knight
+    {
+        return 0;
+    }
     (0..64)
         .map(|index| match board.piece_on(Square::new(index)) {
             Piece::WhitePawn => 100,
@@ -190,6 +195,7 @@ fn reference_search_matches_unpruned_quiescent_minimax_scores_and_optimal_moves(
         ("7k/5K2/5Nr1/4N3/8/8/8/8 w - - 0 1", false, 3),
         ("8/8/8/8/4n3/5nR1/5k2/7K b - - 0 1", false, 3),
         ("7k/5K2/5NN1/8/8/8/8/8 b - - 0 1", false, 3),
+        ("7k/5K2/5N2/4N3/8/8/8/8 w - - 0 1", false, 3),
         ("7k/5K1n/6N1/8/8/8/8/8 b - - 0 1", false, 3),
         ("7k/8/8/8/8/2r5/NN6/7K w - - 0 1", false, 3),
         ("7k/7P/8/p5K1/P7/8/8/8 w - - 0 1", false, 3),

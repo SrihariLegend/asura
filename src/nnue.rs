@@ -514,6 +514,9 @@ pub fn check_invasion_percolation(board: &Board, att_side: Color) -> bool {
 pub fn scale_atn1_evaluation(
     board: &Board, psqt: i32, positional: i32, draw_logit: i32, optimism: i32, _params: &ModelParameters,
 ) -> i32 {
+    if board.is_two_knights_vs_king() {
+        return 0;
+    }
     let mut v = psqt + positional;
 
     if optimism != 0 {
