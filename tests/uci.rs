@@ -36,6 +36,29 @@ fn handshake_only_advertises_implemented_options() {
 }
 
 #[test]
+fn explicit_missing_model_is_not_silently_accepted() {
+    let output = Command::new(env!("CARGO_BIN_EXE_asura"))
+        .env("ASURA_NNUE_PATH", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/no-such-model.nnue"))
+        .arg("eval")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("ASURA_NNUE_PATH"));
+}
+
+#[test]
+fn eval_identifies_material_and_bundled_network() {
+    assert!(exchange("eval\nquit\n").contains("evaluator: material-only"));
+    let output = Command::new(env!("CARGO_BIN_EXE_asura"))
+        .env("ASURA_NNUE_PATH", concat!(env!("CARGO_MANIFEST_DIR"), "/asura_atn1.nnue"))
+        .arg("eval")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("evaluator: ATN-1 NNUE"));
+}
+
+#[test]
 fn position_applies_a_move_sequence() {
     let output = exchange("position startpos moves e2e4 e7e5 g1f3\nd\nquit\n");
     assert!(output.contains("FEN: rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2"));
