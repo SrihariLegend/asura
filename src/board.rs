@@ -474,10 +474,6 @@ impl Board {
     /// Test a legal move for check using its resulting occupancy, without
     /// making the move or changing position history. Includes discovered and
     /// special-move checks, including overlapping Chess960 castling squares.
-    pub fn is_direct_check(&self, mv: Move) -> bool {
-        self.checking_squares(self.moved_piece(mv).piece_type()).contains(mv.to())
-    }
-
     pub fn gives_check(&self, mv: Move) -> bool {
         debug_assert!(self.is_legal(mv));
         let side = self.side_to_move();

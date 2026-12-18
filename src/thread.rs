@@ -7,7 +7,7 @@ use crate::{
     stack::Stack,
     time::{Limits, TimeManager},
     transposition::{Entry, TranspositionTable},
-    types::{MAX_MOVES, MAX_PLY, Move, Score},
+    types::{MAX_MOVES, MAX_PLY, Move, Score, is_win},
 };
 
 pub const MAX_THREADS: usize = 512;
@@ -271,6 +271,16 @@ impl Default for IterationResult {
             lowerbound: false,
             pv: PvLine::new(),
         }
+    }
+}
+
+impl IterationResult {
+    /// Whether this result, a proven win from the previous completed
+    /// iteration, must survive `next`: it does unless `next` is an exact,
+    /// equal-or-faster win. A proven *loss* is never kept, so a later
+    /// iteration that finds a defence always replaces it.
+    pub const fn keeps_proven_win_over(&self, next: &Self) -> bool {
+        is_win(self.score) && (next.score < self.score || next.upperbound || next.lowerbound)
     }
 }
 
