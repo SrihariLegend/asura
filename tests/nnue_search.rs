@@ -78,6 +78,55 @@ fn tt_hits_do_not_reuse_rule50_scaled_evals_from_another_clock() {
 }
 
 #[test]
+fn two_knights_have_zero_leaf_value_even_with_optimism_or_cached_corrections() {
+    let mut params = ModelParameters::new_zeroed();
+    for stack in &mut params.stacks {
+        stack.fc3_biases[0] = 16384; // Deliberately optimistic: +600 cp.
+    }
+    let mut net = NetworkState::new(Arc::new(params));
+    for fen in [
+        "k7/5K2/5N2/4N3/8/8/8/8 w - - 0 1",
+        "7k/5K2/5N2/4N3/8/8/8/8 w - - 0 1", // Still a zero static eval with mate available.
+        "8/8/8/8/4n3/5n2/5k2/K7 b - - 51 40",
+    ] {
+        let b = Board::from_fen(fen).unwrap();
+        assert_eq!(net.evaluate_incremental(&b, 100), 0);
+        assert_eq!(net.evaluate_full_refresh_scalar(&b, 100), 0);
+    }
+    // Don't wipe the NNUE score in superficially similar endings.
+    for fen in ["7k/8/8/8/8/8/BN6/7K w - - 0 1", "7k/p7/8/8/8/8/NN6/7K w - - 0 1"] {
+        assert_eq!(net.evaluate_incremental(&Board::from_fen(fen).unwrap(), 0), 600);
+    }
+
+    let b = Board::from_fen("k7/5K2/5N2/4N3/8/8/8/8 w - - 0 1").unwrap();
+    let tt = TranspositionTable::new(1);
+    tt.write(
+        b.hash(),
+        TtDepth::EVAL_ONLY,
+        640,
+        TtDepth::NONE_SCORE,
+        Bound::None,
+        asura::types::Move::NULL,
+        0,
+        false,
+        true,
+    );
+    let mut history = asura::history::HistoryTables::default();
+    history.update_correction_history(&b, 0, 2048);
+    assert_ne!(history.eval_correction(&b, 0), 0);
+    let mut td = ThreadData::with_time_manager_and_nnue(
+        &b,
+        TimeManager::new(Limits::Depth(1), 1, 0),
+        Some(&tt),
+        Some(&mut history),
+        Some(net),
+    );
+    start_worker_search(&mut td, &mut PvLine::new());
+    assert!(td.nodes > 0);
+    assert_eq!(td.stack[0].static_eval, 0);
+}
+
+#[test]
 fn search_psqt_matches_the_network_component_in_both_perspectives() {
     let board = Board::from_fen("7k/8/8/8/8/8/8/R3K3 w - - 0 1").unwrap();
     let mut params = ModelParameters::new_zeroed();

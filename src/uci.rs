@@ -179,12 +179,12 @@ pub fn message_loop(commands: VecDeque<String>, mut input: impl BufRead, mut out
                 ["perft", ..] => writeln!(output, "info string Usage: perft <depth>")?,
                 ["d"] => writeln!(output, "{board}")?,
                 ["eval"] => {
-                    let cp = if let Some(params) = crate::nnue::global_model() {
-                        crate::nnue::NetworkState::new(params).evaluate_incremental(&board, 0)
+                    let (cp, evaluator) = if let Some(params) = crate::nnue::global_model() {
+                        (crate::nnue::NetworkState::new(params).evaluate_incremental(&board, 0), "ATN-1 NNUE")
                     } else {
-                        evaluate(&board)
+                        (evaluate(&board), "material-only")
                     };
-                    writeln!(output, "info string Static evaluation: {cp} cp (side to move)")?;
+                    writeln!(output, "info string Static evaluation: {cp} cp (side to move); evaluator: {evaluator}")?;
                 }
                 ["bench", args @ ..] => match args {
                     [] => {

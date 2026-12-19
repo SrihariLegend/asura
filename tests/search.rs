@@ -390,7 +390,7 @@ fn late_move_pruning_closes_quiet_stage_and_reduces_nodes() {
 }
 
 #[test]
-fn main_loop_futility_pruning_reduces_nodes_and_exempts_direct_checks() {
+fn main_loop_futility_pruning_reduces_nodes_and_exempts_checks() {
     let kiwipete = Board::from_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1").unwrap();
     let fp_on = search_with_zero_draws(&kiwipete, 6);
     let fp_off = search_without_fp(&kiwipete, 6);
@@ -408,7 +408,7 @@ fn main_loop_futility_pruning_reduces_nodes_and_exempts_direct_checks() {
     // static_eval = -1500 and alpha = -1100 (so static_eval + margin <= alpha
     // activates FP after 2. fxg6 sets best_score = -1400 > -MATE_THRESHOLD).
     // The quiet direct check 2. Nc3-d5+ (clearing c3 for 2...Ke8 3. Ra3-e3#)
-    // is saved from FP solely by !board.is_direct_check(mv), finding mate (+31_995).
+    // is saved from FP solely by its check exemption, finding mate (+31_995).
     let check_mate = Board::from_fen("nr1rkr2/pp1ppp2/3pR1p1/5P2/8/R1N5/8/7K w - - 0 1").unwrap();
     let d2 = search_with_zero_draws(&check_mate, 2);
     let cf_on = search_with_zero_draws(&check_mate, 3);

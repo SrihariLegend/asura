@@ -463,18 +463,13 @@ fn run_iterative_search<const CFG: u32>(
             pv_stability = 0;
         }
 
-        // Forgotten-mate rollback: never replace a proven mate from the prior
-        // completed iteration with a weaker or incomplete bound.
-        let is_forgotten_mate = last_best_rootmove.is_some_and(|last| {
-            let last_score = last.current.score;
-            last_score != -INFINITY
-                && is_decisive(last_score)
-                && (top.current.score.abs() < last_score.abs() || top.current.upperbound || top.current.lowerbound)
-        });
+        // Never replace a proven win from the prior completed iteration with a
+        // weaker or incomplete result.
+        let keeps_proven_win = last_best_rootmove.is_some_and(|last| last.current.keeps_proven_win_over(&top.current));
 
         let is_aborted_incomplete = td.stopped && (!top.searched_this_iteration || top.current.upperbound);
 
-        if is_forgotten_mate || is_aborted_incomplete {
+        if keeps_proven_win || is_aborted_incomplete {
             if let Some(last) = last_best_rootmove
                 && let Some(pos) = td.root_moves.records.iter().position(|rm| rm.mv == last.mv)
             {
@@ -914,7 +909,9 @@ fn search_node<const CFG: u32, const PV: bool>(
         None
     };
     let mut tt_move = Move::NULL;
-    let mut tt_pv = PV;
+    // A singular verification re-enters this ply without a TT probe, so it
+    // inherits the flag the outer node already stored for this ply.
+    let mut tt_pv = if in_singular { td.stack[ply_idx].tt_pv } else { PV };
 
     if let Some(entry) = &entry {
         if entry.mv.is_present() && td.board.is_legal(entry.mv) {
@@ -1391,7 +1388,7 @@ fn search_node<const CFG: u32, const PV: bool>(
             && has_multiple_lesser_threats(&td.board)
         {
             skip_quiets = true;
-            if !td.board.is_direct_check(mv) {
+            if !td.board.gives_check(mv) {
                 continue;
             }
         }
@@ -1422,13 +1419,13 @@ fn search_node<const CFG: u32, const PV: bool>(
         {
             let lmr_plies = lmr_table_term(depth, move_count) / LMR_SCALE;
             let fp_depth = (depth as i32 - lmr_plies).max(0);
-            if fp_depth <= FP_MAX_DEPTH && !td.board.is_direct_check(mv) {
+            if fp_depth <= FP_MAX_DEPTH {
                 let fp_base: i32 = param!(FP_BASE_MARGIN);
                 let fp_dm: i32 = param!(FP_DEPTH_MARGIN);
                 let fp_div: i32 = param!(FP_HIST_DIV).max(10);
                 let hist_adj = (hist / fp_div).clamp(FP_HIST_MIN, FP_HIST_MAX);
                 let margin = (fp_base + fp_dm * fp_depth + hist_adj).max(FP_MIN_MARGIN);
-                if static_eval + margin <= alpha {
+                if static_eval + margin <= alpha && !td.board.gives_check(mv) {
                     continue;
                 }
             }
@@ -1443,12 +1440,11 @@ fn search_node<const CFG: u32, const PV: bool>(
             && is_quiet
             && depth <= HP_MAX_DEPTH
             && best_score > -MATE_THRESHOLD
-            && !td.board.is_direct_check(mv)
         {
             let d = depth as i32;
             let hp_off: i32 = param!(HP_IMPROVING_OFFSET);
             let threshold = HP_DEPTH_SCALE * d * (d - 1).max(1) + hp_off * i32::from(improving);
-            if hist < threshold {
+            if hist < threshold && !td.board.gives_check(mv) {
                 continue;
             }
         }
@@ -1803,11 +1799,14 @@ fn search_node<const CFG: u32, const PV: bool>(
     let parent_tt_pv = if ply_idx > 0 { td.stack[ply_idx - 1].tt_pv } else { true };
     tt_pv |= ply > 0 && bound == Bound::Upper && move_count > 2 && (td.nnue.is_none() || parent_tt_pv);
 
+    // At a fail-low node `best_move` is only the highest-scoring refuted move.
+    let alpha_raiser = if bound == Bound::Upper { None } else { best_move };
+
     if selective
         && !in_singular
         && let Some(t) = td.tt
     {
-        let store_mv = if bound == Bound::Upper { Move::NULL } else { best_move.unwrap_or(Move::NULL) };
+        let store_mv = alpha_raiser.unwrap_or(Move::NULL);
         let discount_depth =
             if PV || !use_tt_store_discount { bound == Bound::Lower } else { (bound == Bound::Lower) != cut_node };
         let store_depth = (depth as i32 - i32::from(discount_depth)).max(1);
@@ -1815,7 +1814,16 @@ fn search_node<const CFG: u32, const PV: bool>(
     }
 
     if selective && use_corrhist && !in_singular {
-        maybe_update_correction_history(td, ply_idx, depth as i32, in_check, best_move, bound, best_score, static_eval);
+        maybe_update_correction_history(
+            td,
+            ply_idx,
+            depth as i32,
+            in_check,
+            alpha_raiser,
+            bound,
+            best_score,
+            static_eval,
+        );
     }
 
     (best_score, best_move)
@@ -2189,6 +2197,11 @@ fn quiescence<const CFG: u32, const PV: bool>(
 
 #[inline]
 fn correct_eval(td: &ThreadData<'_>, use_corrhist: bool, raw_eval: i32, ply: usize) -> i32 {
+    // Keep this endgame neutral even on a TT hit or with nonzero correction history.
+    // Only the static estimate is overridden; a searched mate score is not.
+    if td.board.is_two_knights_vs_king() {
+        return 0;
+    }
     let mut eval = if td.nnue.is_some() {
         raw_eval * (200 - td.board.fiftymove_clock().min(100) as i32) / 200
     } else {
@@ -2205,11 +2218,11 @@ fn correct_eval(td: &ThreadData<'_>, use_corrhist: bool, raw_eval: i32, ply: usi
 
 #[allow(clippy::too_many_arguments)]
 fn maybe_update_correction_history(
-    td: &mut ThreadData<'_>, ply: usize, depth: i32, in_check: bool, best_move: Option<Move>, bound: Bound,
+    td: &mut ThreadData<'_>, ply: usize, depth: i32, in_check: bool, alpha_raiser: Option<Move>, bound: Bound,
     best_score: i32, static_eval: i32,
 ) {
     if in_check
-        || best_move.is_some_and(|mv| mv.is_noisy())
+        || alpha_raiser.is_some_and(|mv| mv.is_noisy())
         || is_decisive(best_score)
         || !match bound {
             Bound::Exact => true,
@@ -2521,6 +2534,48 @@ mod tests {
             assert_eq!(td.stack[1].static_eval, raw + correction);
             assert!(td.stack[1].excluded_move.is_null());
         }
+    }
+
+    #[test]
+    fn singular_verification_keeps_the_nodes_tt_pv_flag() {
+        let pos = Board::from_fen("7k/8/8/8/8/2p5/p1p5/K7 w - - 0 1").unwrap();
+        let only_move = pos.generate_all_moves()[0];
+        let tt = TranspositionTable::new(1);
+        let mut hist = HistoryTables::default();
+        let mut td = ThreadData::with_time_manager_and_nnue(
+            &pos,
+            TimeManager::new(Limits::Depth(6), 1, 0),
+            Some(&tt),
+            Some(&mut hist),
+            None,
+        );
+        let raw = td.evaluate().0;
+        // The TT marks this non-PV node as having been on a PV line.
+        tt.write(pos.hash(), 5, raw, raw, Bound::Lower, only_move, 1, true, false);
+
+        search_node::<CFG_ALL_SELECTIVE, false>(&mut td, 2000, 2001, 6, false, 1, 0);
+
+        assert_eq!(td.nodes, 2, "the node and its excluded-move verification must both run");
+        assert!(td.stack[1].tt_pv, "the verification search reset the node's tt_pv flag");
+    }
+
+    #[test]
+    fn correction_history_learns_without_an_alpha_raiser_but_not_from_a_noisy_one() {
+        let pos = Board::from_fen("rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2").unwrap();
+        let capture = Move::new(Square::E4, Square::D5, MoveKind::Capture);
+        let mut hist = HistoryTables::default();
+        hist.prepare_search(&pos);
+        let mut td = ThreadData::new(&pos, None, Some(&mut hist));
+        let correction = |td: &ThreadData<'_>| td.history.as_deref().unwrap().eval_correction(&pos, 0);
+
+        // A fail-low node whose search score fell below its static eval teaches a negative correction.
+        maybe_update_correction_history(&mut td, 0, 8, false, None, Bound::Upper, -200, 0);
+        let learned = correction(&td);
+        assert!(learned < 0);
+
+        // A capture that raised alpha explains its own score, so the correction is left alone.
+        maybe_update_correction_history(&mut td, 0, 8, false, Some(capture), Bound::Lower, 300, 0);
+        assert_eq!(correction(&td), learned);
     }
 
     #[test]

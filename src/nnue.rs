@@ -1,6 +1,4 @@
 pub mod accumulator;
-pub mod synthesis;
-pub mod wsp;
 
 pub mod forward {
     pub mod scalar;
@@ -228,10 +226,6 @@ pub struct ModelParameters {
     pub pk_gamma_weights: [[i8; PK_HIDDEN]; L2_SIZE],
     pub stacks: Box<[LayerStack]>,
     pub phase_table: [i32; 16],
-    /// Explicitly loaded experimental branch; part of the model Arc identity.
-    pub synthesis: Option<synthesis::SynthesisParameters>,
-    /// Complete from-scratch WSP evaluator, mutually exclusive with the ATN1 path.
-    pub wsp: Option<wsp::WspNetwork>,
 }
 
 impl ModelParameters {
@@ -248,8 +242,6 @@ impl ModelParameters {
             pk_gamma_weights: [[0; PK_HIDDEN]; L2_SIZE],
             stacks: vec![LayerStack::default(); HYBRID_STACKS].into_boxed_slice(),
             phase_table: [1024; 16],
-            synthesis: None,
-            wsp: None,
         }
     }
 
@@ -324,13 +316,7 @@ impl ModelParameters {
         use std::io::{BufWriter, Write};
         let file = std::fs::File::create(path)?;
         let mut w = BufWriter::new(file);
-        if let Some(network) = &self.wsp {
-            network.write_checkpoint(&mut w)?;
-        } else if self.synthesis.is_some() {
-            synthesis::write_checkpoint(self, &mut w)?;
-        } else {
-            self.write_atn1(&mut w)?;
-        }
+        self.write_atn1(&mut w)?;
         w.flush()
     }
 
@@ -398,25 +384,11 @@ impl ModelParameters {
     }
 
     pub fn load_from_file(path: impl AsRef<std::path::Path>) -> std::io::Result<Self> {
-        use std::io::{BufReader, Read};
         let file = std::fs::File::open(path)?;
-        let mut r = BufReader::new(file);
-        let mut magic = [0u8; 16];
-        r.read_exact(&mut magic)?;
-        if &magic == wsp::MAGIC {
-            let network = wsp::WspNetwork::read_checkpoint(&magic, &mut r)?;
-            let mut params = Self::new_zeroed();
-            params.wsp = Some(network);
-            return Ok(params);
-        }
-        if &magic == synthesis::MAGIC {
-            return synthesis::read_checkpoint(&mut r);
-        }
-        // Replay the inspected prefix without requiring a seekable ATN-1 input.
-        Self::read_atn1(&mut magic.as_slice().chain(r), false)
+        Self::read_atn1(&mut std::io::BufReader::new(file))
     }
 
-    fn read_atn1(r: &mut impl std::io::Read, canonical: bool) -> std::io::Result<Self> {
+    fn read_atn1(r: &mut impl std::io::Read) -> std::io::Result<Self> {
         use std::io::{Error, ErrorKind};
         let mut magic = [0u8; 16];
         r.read_exact(&mut magic)?;
@@ -441,9 +413,6 @@ impl ModelParameters {
                 *psq = i32::from_le_bytes(buf4);
             }
             r.read_exact(&mut pad32)?;
-            if canonical && pad32 != [0; 32] {
-                return Err(Error::new(ErrorKind::InvalidData, "Noncanonical ATN-1 padding in SYN-1"));
-            }
         }
         for b in p.pk_biases_1.iter_mut() {
             r.read_exact(&mut buf2)?;
@@ -543,22 +512,17 @@ pub fn check_invasion_percolation(board: &Board, att_side: Color) -> bool {
 }
 
 pub fn scale_atn1_evaluation(
-    board: &Board, psqt: i32, positional: i32, draw_logit: i32, optimism: i32, params: &ModelParameters,
+    board: &Board, psqt: i32, positional: i32, draw_logit: i32, optimism: i32, _params: &ModelParameters,
 ) -> i32 {
-    let positional = positional + params.synthesis.as_ref().map_or(0, |syn| syn.positional_delta(board));
+    if board.is_two_knights_vs_king() {
+        return 0;
+    }
     let mut v = psqt + positional;
 
     if optimism != 0 {
         let sharpness = (128 - draw_logit.clamp(-64, 96)) as i64;
         let comp_boost = (positional.abs().min(400) as i64) + 256;
         v += ((optimism as i64) * sharpness * comp_boost / (128 * 384)) as i32;
-    }
-
-    if params.synthesis.is_some() {
-        let r50 = board.fiftymove_clock().min(100) as i32;
-        if r50 > 20 {
-            v = ((v as i64) * ((100 - r50) as i64) / 80) as i32;
-        }
     }
 
     v.clamp(-30_000, 30_000)
@@ -658,9 +622,6 @@ impl NetworkState {
     }
 
     pub fn evaluate_full_refresh_scalar(&mut self, board: &Board, optimism: i32) -> i32 {
-        if let Some(network) = &self.params.wsp {
-            return network.evaluate(board, optimism);
-        }
         let mut rows = Vec::with_capacity(128);
         for pov in [Color::White, Color::Black] {
             let mut side_acc = AccumulatorSide::new(&self.params);
@@ -679,21 +640,7 @@ impl NetworkState {
         scale_atn1_evaluation(board, psqt, pos, draw_l, optimism, &self.params)
     }
 
-    /// Mechanism analysis of this position, using the ordinary evaluation path.
-    /// Diagnostics extract the branch even for a zero head; ATN-1 reports zeros.
-    pub fn evaluate_with_synthesis_trace(
-        &mut self, board: &Board, optimism: i32,
-    ) -> synthesis::PositionEvaluationTrace {
-        let eval = self.evaluate_incremental(board, optimism);
-        let mut trace = self.params.synthesis.as_ref().map_or_else(Default::default, |syn| syn.trace(board));
-        trace.eval = eval;
-        trace
-    }
-
     pub fn evaluate_incremental(&mut self, board: &Board, optimism: i32) -> i32 {
-        if let Some(network) = &self.params.wsp {
-            return network.evaluate(board, optimism);
-        }
         let ev = self.evaluate_with_components(board, optimism).0;
         self.acc = self.history[self.last_slot].acc;
         ev
@@ -1041,9 +988,6 @@ impl NetworkState {
     }
 
     pub fn evaluate_psqt_only(&mut self, board: &Board) -> i32 {
-        if let Some(network) = &self.params.wsp {
-            return network.piece_square_component(board);
-        }
         let slot = self.update_accumulator(board);
         let stm = board.side_to_move() as usize;
         let (psqt_b, _) = hybrid_stack_index(board);
@@ -1053,9 +997,6 @@ impl NetworkState {
     }
 
     pub fn evaluate_with_components(&mut self, board: &Board, optimism: i32) -> (i32, i32, i32) {
-        if let Some(network) = &self.params.wsp {
-            return (network.evaluate(board, optimism), network.piece_square_component(board), 0);
-        }
         let slot = self.update_accumulator(board);
 
         let stm = board.side_to_move() as usize;
@@ -1081,8 +1022,7 @@ static NNUE_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 fn global_model_slot() -> &'static RwLock<Option<Arc<ModelParameters>>> {
     GLOBAL_MODEL.get_or_init(|| {
-        let initial = std::env::var("ASURA_NNUE_PATH")
-            .ok()
+        let initial = std::env::var_os("ASURA_NNUE_PATH")
             .filter(|s| !s.is_empty())
             .and_then(|p| ModelParameters::load_from_file(p).ok().map(Arc::new));
         NNUE_ACTIVE.store(initial.is_some(), Ordering::Relaxed);

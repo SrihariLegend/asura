@@ -14,6 +14,11 @@ pub(crate) const fn material_value(piece: PieceType) -> i32 {
 
 /// Temporary material-only evaluation, in centipawns for the side to move.
 pub fn evaluate(board: &Board) -> i32 {
+    // Without NNUE, do not count two knights against a bare king as +640.
+    // This is a leaf estimate, not a terminal result: search can still find mate.
+    if board.is_two_knights_vs_king() {
+        return 0;
+    }
     let side = board.side_to_move();
     let mut score = 0;
     for piece in [PieceType::Pawn, PieceType::Knight, PieceType::Bishop, PieceType::Rook, PieceType::Queen] {
